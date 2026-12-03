@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WikiMasters – Stats de collection
 // @namespace    wm-stats
-// @version      1.33.1
+// @version      1.34.0
 // @description  Valeur de ta collection WikiMasters, cartes à vendre, bilan de tes ventes, liste de souhaits, stats de boosters, comparaison entre amis. Lecture seule : ne joue pas, n'ouvre rien, n'échange rien.
 // @match        https://www.wiki-masters.com/*
 // @match        https://wiki-masters.com/*
@@ -24,7 +24,7 @@
   const PAGE_SIZE = 50;
   const PRICE_DELAY = 1000; // ms entre deux appels "ventes"
   const DISCARD = 1;        // wikibidous gagnés en défaussant une carte
-  const MAX_PULLS = 1500;   // boosters gardés en mémoire
+  const PULLS_IDB = 20000, PULLS_LOCAL = 1500; // boosters gardés : en IndexedDB (rangés par mois, 1.34), en mode secours (localStorage)
   const MARKET_PAGES = 10;  // pages d'enchères lues par « Relever les fins d'enchères »
   const BAD_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
   const nativeFetch = window.fetch.bind(window);
@@ -51,7 +51,7 @@
   // Tampermonkey met le script à jour tout seul (une fois par jour par défaut) grâce à @updateURL.
   // Pour ne pas attendre : le panneau compare la version installée à celle publiée sur GitHub, et propose un lien.
   const SCRIPT_URL = 'https://raw.githubusercontent.com/Couvbat/wikimasters-stats/main/wikimasters-stats.user.js';
-  const VERSION = (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version) || '1.33.1';
+  const VERSION = (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version) || '1.34.0';
   const newerThan = (a, b) => {
     const x = String(a).split('.').map(Number), y = String(b).split('.').map(Number);
     for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0);
@@ -224,6 +224,81 @@
   // l'a lu ou écrit en dernier (un autre texte veut dire qu'un autre onglet a écrit) ; partBase, cette même version telle que cet
   // onglet l'a chargée, normalisée (cleanDb) : la référence pour savoir quels champs cet onglet a changés.
   const partSeen = new Map(), partBase = new Map();
+  // ---------- historique des boosters rangé par mois (1.34, mode 'idb') ----------
+  // db.pulls a ses propres entrées, une par compte et par mois (wmstats.v1.b.<compte>.<AAAA-MM>), hors de la partie personnelle :
+  // un booster ouvert n'écrit que son mois, et l'historique garde 20 000 ouvertures (1 500 en mode secours, où tout tient en 5 Mo).
+  // pullWritten : pour chaque mois, la signature de ce qui est dans la base (dernière écriture ou lecture).
+  const pullsMax = () => (store.mode === 'idb' ? PULLS_IDB : PULLS_LOCAL);
+  const pullPre = acct => KEY + '.b.' + (acct || '_') + '.';
+  const pullMonth = t => new Date(num(t)).toISOString().slice(0, 7);
+  const pullOk = x => isObj(x) && num(x.t) > 0 && Array.isArray(x.c);
+  const pullId = x => num(x.t) + '|' + String(x.k || '') + '|' + (x.c[0] && x.c[0][0] || '');
+  const pullSig = l => l.length + ':' + (l.length ? num(l[0].t) + ':' + num(l[l.length - 1].t) : '');
+  const pullWritten = new Map();
+  // Les boosters de plusieurs listes, sans doublon, du plus ancien au plus récent.
+  function unionPulls(...lists) {
+    const seen = new Set(), out = [];
+    for (const l of lists) for (const x of l) { if (!pullOk(x)) continue; const id = pullId(x); if (!seen.has(id)) { seen.add(id); out.push(x); } }
+    return out.sort((x, y) => num(x.t) - num(y.t));
+  }
+  function trimPulls(d = db) { const max = pullsMax(); if (d.pulls.length > max) d.pulls.splice(0, d.pulls.length - max); }
+  const parsePulls = text => { let v = null; try { v = JSON.parse(text); } catch (e) { v = null; } return Array.isArray(v) ? v.filter(pullOk) : []; };
+  // Chargement : les mois du compte, plus les boosters encore rangés dans la partie personnelle (versions d'avant la 1.34).
+  function loadPulls(base) {
+    const pre = pullPre(base.userId), lists = [];
+    for (const k of [...pullWritten.keys()]) if (k.startsWith(pre)) pullWritten.delete(k);
+    for (const [k, text] of store.texts) {
+      if (!k.startsWith(pre)) continue;
+      const l = unionPulls(parsePulls(text));
+      pullWritten.set(k, pullSig(l));
+      lists.push(l);
+    }
+    base.pulls = unionPulls(Array.isArray(base.pulls) ? base.pulls : [], ...lists);
+    trimPulls(base);
+  }
+  // Enregistrement : les mois qui ont changé, chacun fusionné dans la transaction avec ce que la base contient (un autre onglet a pu
+  // ouvrir un booster le même mois) ; les mois disparus (plafond, historique effacé) sont effacés.
+  let pullsPass = null; // [liste, longueur, premier, dernier, compte] à la dernière passe : rien n'a bougé, rien à regrouper
+  function savePulls() {
+    const P = db.pulls, sig = [P, P.length, P.length ? P[0].t : 0, P.length ? P[P.length - 1].t : 0, db.userId];
+    if (pullsPass && sig.every((x, i) => x === pullsPass[i])) return;
+    pullsPass = sig;
+    const acct = db.userId, pre = pullPre(acct), groups = new Map();
+    for (const x of db.pulls) { const k = pre + pullMonth(x.t); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(x); }
+    for (const [k, list] of groups) {
+      const sig = pullSig(list);
+      if (pullWritten.get(k) === sig) continue;
+      pullWritten.set(k, sig);
+      store.setMerge(k, JSON.stringify(list), current => {
+        let all = list;
+        if (current != null) {
+          const live = acct === db.userId, full = db.pulls.length >= pullsMax(), oldest = db.pulls.length ? num(db.pulls[0].t) : 0;
+          // Au plafond, un booster plus ancien que le plus ancien gardé ici a été écarté exprès : il ne revient pas.
+          const extra = parsePulls(current).filter(x => !(live && full && num(x.t) < oldest));
+          all = unionPulls(list, extra);
+          if (live && all.length > list.length) { db.pulls = unionPulls(db.pulls, extra); trimPulls(); refresh(); }
+        }
+        const text = JSON.stringify(all);
+        pullWritten.set(k, pullSig(all));
+        store.texts.set(k, text);
+        return text === current ? null : text;
+      });
+    }
+    for (const k of [...pullWritten.keys()]) if (k.startsWith(pre) && !groups.has(k)) { store.del(k); pullWritten.delete(k); }
+  }
+  // Un autre onglet a écrit un mois du compte : ses boosters rejoignent les nôtres ; un mois effacé là-bas l'est ici aussi.
+  function applyRemotePulls(k, text) {
+    const m = k.slice(pullPre(db.userId).length);
+    if (text == null) {
+      db.pulls = db.pulls.filter(x => pullMonth(x.t) !== m);
+      pullWritten.delete(k);
+      return;
+    }
+    const l = unionPulls(parsePulls(text));
+    db.pulls = unionPulls(db.pulls, l);
+    trimPulls();
+    pullWritten.set(k, pullSig(l));
+  }
   let db = loadDb();
   function loadDb() {
     const base = defaults();
@@ -234,6 +309,7 @@
     if (isObj(mine)) applyPersonal(base, mine);
     if (store.mode === 'idb') loadCards(base);
     const out = cleanDb(base);
+    if (store.mode === 'idb') loadPulls(out);
     if (store.mode === 'idb') {
       const { shared, mine: own } = splitDb(out), acct = acctKey(out.userId);
       partSeen.clear(); partBase.clear();
@@ -307,6 +383,7 @@
     for (const [k, text] of got) {
       if (store.pending.has(k)) continue; // écrite ici, en attente : la nôtre gagne
       if (text == null) store.texts.delete(k); else store.texts.set(k, text);
+      if (k.startsWith(pullPre(db.userId))) { applyRemotePulls(k, text); cards++; continue; }
       const c = cardOfKey(k);
       if (!c) { if (k === KEY || k === mine) base = true; continue; }
       const [s, id] = c, sec = CARD_SEC.get(s), w = written[s];
@@ -367,7 +444,7 @@
     });
   }
   const CARD_NAMES = new Set(CARD_SECS.map(([, sec]) => sec));
-  const allowMine = f => PERSONAL_SET.has(f) || f === 'marketMine';
+  const allowMine = f => (PERSONAL_SET.has(f) && !(f === 'pulls' && store.mode === 'idb')) || f === 'marketMine';
   const allowShared = f => !PERSONAL_SET.has(f) && !CARD_NAMES.has(f) && f !== 'userId' && f !== 'marketMine';
   function applyMine(o) {
     for (const f of PERSONAL) if (Object.prototype.hasOwnProperty.call(o, f)) db[f] = o[f];
@@ -521,7 +598,10 @@
     for (const k of Object.keys(d)) (PERSONAL_SET.has(k) ? mine : shared)[k] = d[k];
     mine.marketMine = { selling: d.market.selling, max: d.market.max };
     shared.market = { at: d.market.at, asks: d.market.asks };
-    if (store.mode === 'idb') for (const [, sec] of CARD_SECS) shared[sec] = {}; // rangées carte par carte (saveCards)
+    if (store.mode === 'idb') {
+      for (const [, sec] of CARD_SECS) shared[sec] = {}; // rangées carte par carte (saveCards)
+      delete mine.pulls; // rangés par mois (savePulls)
+    }
     return { shared, mine };
   }
   // Enregistre la partie personnelle (d'abord : si elle ne tient pas, rien ne change) puis la partie commune.
@@ -587,6 +667,7 @@
     if (!store.loaded) return true;
     if (store.mode !== 'idb') return saveDb();
     saveCards();
+    savePulls();
     if (syncParts(true)) { resetPrices(); refresh(); }
     return true;
   }
@@ -601,6 +682,7 @@
       db.userId = uid;
       saveNow();
       store.del(acctKey(''));
+      for (const k of store.keys()) if (k.startsWith(pullPre(''))) { store.del(k); pullWritten.delete(k); }
       return false;
     }
     saveNow();
@@ -608,6 +690,7 @@
     const mine = readJson(acctKey(uid));
     applyPersonal(db, isObj(mine) ? mine : personalDefaults());
     cleanDb(db);
+    if (store.mode === 'idb') loadPulls(db);
     // La partie personnelle lue devient la référence de la fusion (syncParts).
     if (store.mode === 'idb') { partSeen.set(acctKey(uid), store.texts.get(acctKey(uid))); partBase.set(acctKey(uid), JSON.stringify(splitDb().mine)); }
     resetPrices();
@@ -2922,7 +3005,7 @@
     }
     if (!cards.length) return;
     db.pulls.push({ t: Date.now(), k: String(kind || '').slice(0, 20), c: cards.map(c => [c.cardId, c.title, c.rarity]) });
-    if (db.pulls.length > MAX_PULLS) db.pulls.splice(0, db.pulls.length - MAX_PULLS);
+    trimPulls();
     saveDb();
     const can = canFetchPrices();
     if (db.autoPull !== false) {
@@ -3147,13 +3230,13 @@
     }
     if (Array.isArray(b.pulls)) {
       const seen = new Set(db.pulls.map(p => p.t));
-      for (const p of b.pulls.slice(-MAX_PULLS)) {
+      for (const p of b.pulls.slice(-pullsMax())) {
         if (!isObj(p) || !num(p.t) || seen.has(p.t) || !Array.isArray(p.c)) continue;
         const c = p.c.filter(x => Array.isArray(x) && okKey(x[0])).slice(0, 20).map(x => [x[0], str(x[1], 200), rarOf(x[2])]);
         if (c.length) { db.pulls.push({ t: p.t, k: str(p.k, 20), c }); n.boosters++; }
       }
       db.pulls.sort((x, y) => x.t - y.t);
-      if (db.pulls.length > MAX_PULLS) db.pulls.splice(0, db.pulls.length - MAX_PULLS);
+      trimPulls();
     }
     if (isObj(b.auctions)) for (const id in b.auctions) {
       const a = b.auctions[id];
@@ -3502,7 +3585,13 @@
   // Où sont rangées les données, et combien de place elles prennent (onglet Sauvegarde).
   function storeLine() {
     const mo = (store.size() / 1e6).toFixed(1).replace('.', ',');
-    return (store.mode === 'idb' ? 'Rangées dans IndexedDB : ' : 'Rangées dans le stockage du site (limité à 5 Mo) : ') + mo + ' Mo.';
+    return (store.mode === 'idb' ? 'Rangées dans IndexedDB : ' : 'Rangées dans le stockage du site (limité à 5 Mo) : ') + mo + ' Mo.' + memLine();
+  }
+  // La mémoire JavaScript de toute la page, site et script ensemble (Chrome seulement) : pour savoir, quand l'onglet prend beaucoup de
+  // mémoire, si c'est du JavaScript (une fuite, du site ou du script) ou autre chose (images, affichage).
+  function memLine() {
+    const m = typeof performance !== 'undefined' && performance && performance.memory;
+    return m && m.usedJSHeapSize ? ' Mémoire JavaScript de la page (site et script) : ' + fmt(Math.round(m.usedJSHeapSize / 1e6)) + ' Mo.' : '';
   }
   function accountLine() {
     const n = store.keys().filter(k => k.startsWith(KEY + '.u.') && k !== acctKey('')).length;
@@ -3991,6 +4080,7 @@
 
   let rowsCache = [];
   function refresh() {
+    originIdx = null;
     if (!ui.el.host) return;
     // Les prix gardés savent s'ils sont à refaire (priceOf) ; seule la rareté des cartes (collection, souhaits) est relue.
     rarMap = null;
@@ -4069,23 +4159,45 @@
   // reçus), réparti entre les cartes reçues.
   // Rien de connu : « booster probable » (0 ₩, approximatif). Les achats et les échanges viennent d'historiques que le site
   // renvoie, alors qu'un booster n'est vu qu'au moment où tu ouvres le paquet avec le script actif sur la page.
+  // Les achats, boosters et échanges acceptés, rangés par carte (1.34) : originOf ne parcourt plus tout l'historique à chaque ligne
+  // (2,7 s pour 200 lignes avec 20 000 boosters). Refait quand ces listes changent (objet remplacé ou nombre d'entrées) et à chaque
+  // nouveau dessin (refresh).
+  let originIdx = null;
+  const countKeys = o => { let n = 0; for (const k in o) n++; return n; };
+  function originIndex() {
+    const sig = [db.auctions, countKeys(db.auctions), db.pulls, db.pulls.length, db.trades, countKeys(db.trades)];
+    if (originIdx && sig.every((x, i) => x === originIdx.sig[i])) return originIdx.m;
+    const m = new Map(), at = id => { let e = m.get(id); if (!e) m.set(id, (e = { buy: [], pull: [], trade: [] })); return e; };
+    for (const a of Object.values(db.auctions)) {
+      if (!Array.isArray(a) || a[0] !== 'b' || typeof a[6] !== 'number') continue;
+      const t = Date.parse(a[7]);
+      if (Number.isFinite(t)) at(a[1]).buy.push({ t, cost: a[6], r: a[3], s: !!a[8] });
+    }
+    for (const p of db.pulls || []) {
+      if (!p || !num(p.t) || !Array.isArray(p.c)) continue;
+      for (const c of p.c) if (Array.isArray(c)) at(c[0]).pull.push({ t: p.t, r: c[2] });
+    }
+    for (const tr of Object.values(db.trades)) {
+      if (!tr || tr.s !== 'accepted' || !Array.isArray(tr.r)) continue;
+      const t = Date.parse(tr.t);
+      if (!Number.isFinite(t)) continue;
+      for (const c of tr.r) if (Array.isArray(c)) at(c[0]).trade.push({ tr, t, r: c[2] });
+    }
+    originIdx = { sig, m };
+    return m;
+  }
   function originOf(cardId, rarity, shiny, before) {
     const lim = before || Infinity;
     const sameRar = r => !rarOk(rarity) || !rarOk(r) || r === rarity;
     let best = null;
     const keep = o => { if (o.t <= lim && (!best || o.t > best.t)) best = o; };
-    for (const a of Object.values(db.auctions)) {
-      if (!Array.isArray(a) || a[0] !== 'b' || a[1] !== cardId || typeof a[6] !== 'number' || !!a[8] !== !!shiny || !sameRar(a[3])) continue;
-      const t = Date.parse(a[7]);
-      if (Number.isFinite(t)) keep({ kind: 'buy', t, cost: a[6] });
-    }
-    for (const p of db.pulls || []) {
-      if (p && num(p.t) && Array.isArray(p.c) && p.c.some(c => Array.isArray(c) && c[0] === cardId && sameRar(c[2]))) keep({ kind: 'pull', t: p.t, cost: 0 });
-    }
-    for (const tr of Object.values(db.trades)) {
-      if (!tr || tr.s !== 'accepted' || !Array.isArray(tr.r) || !tr.r.some(c => c[0] === cardId && sameRar(c[2]))) continue;
-      const t = Date.parse(tr.t);
-      if (!Number.isFinite(t)) continue;
+    const e = originIndex().get(cardId) || { buy: [], pull: [], trade: [] };
+    for (const b of e.buy) if (b.s === !!shiny && sameRar(b.r)) keep({ kind: 'buy', t: b.t, cost: b.cost });
+    for (const p of e.pull) if (sameRar(p.r)) keep({ kind: 'pull', t: p.t, cost: 0 });
+    const seenTr = new Set();
+    for (const { tr, t, r } of e.trade) {
+      if (seenTr.has(tr) || !sameRar(r)) continue;
+      seenTr.add(tr);
       const given = (tr.g || []).reduce((sum, c) => sum + valueOf(c[0], c[2]), 0) + num(tr.wg) - num(tr.wr);
       keep({ kind: 'trade', t, cost: Math.max(0, Math.round(given / Math.max(1, tr.r.length))), approx: true, who: tr.w || '?' });
     }

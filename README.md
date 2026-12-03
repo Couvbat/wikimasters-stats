@@ -165,7 +165,7 @@ L'onglet indique aussi si un ami possède la carte, d'après les fichiers import
 
 ### Boosters
 
-Chaque paquet que tu ouvres toi-même est mémorisé : nombre de boosters, part de chaque rareté, valeur moyenne par booster, meilleurs tirages. Seuls les boosters ouverts depuis l'installation de la version 1.3 sont comptés.
+Chaque paquet que tu ouvres toi-même est mémorisé : nombre de boosters, part de chaque rareté, valeur moyenne par booster, meilleurs tirages. Seuls les boosters ouverts depuis l'installation de la version 1.3 sont comptés. L'historique garde les 20 000 derniers boosters (1 500 jusqu'à la 1.33, et toujours 1 500 si le navigateur bloque IndexedDB) ; il est rangé à part, mois par mois, pour qu'ouvrir un booster n'écrive que le mois en cours.
 
 Un petit panneau affiche aussi, juste après l'ouverture, le prix de chaque carte tirée et un conseil. Une case dans l'onglet Réglages permet de le désactiver.
 
@@ -221,7 +221,7 @@ Pour héberger un pool : voir [server/README.md](server/README.md). C'est un pet
 
 ### Sauvegarde
 
-Depuis la 1.24, elles sont rangées dans la base IndexedDB du navigateur, sans la limite d'environ 5 Mo de l'ancien stockage du site. Le passage se fait tout seul au premier chargement : la copie est relue et comparée avant que l'ancien stockage soit effacé. La ligne « Rangées dans IndexedDB : … Mo » de l'onglet Sauvegarde le confirme. Après la mise à jour, recharge tous les onglets du site ouverts. Si le navigateur bloque IndexedDB, le script reste sur l'ancien stockage, et la même ligne le dit.
+Depuis la 1.24, elles sont rangées dans la base IndexedDB du navigateur, sans la limite d'environ 5 Mo de l'ancien stockage du site. Le passage se fait tout seul au premier chargement : la copie est relue et comparée avant que l'ancien stockage soit effacé. La ligne « Rangées dans IndexedDB : … Mo » de l'onglet Sauvegarde le confirme. Dans Chrome, la même ligne donne aussi la mémoire JavaScript de la page, site et script ensemble : si l'onglet prend beaucoup de mémoire dans le gestionnaire de tâches de Chrome alors que ce chiffre reste petit, ce ne sont pas les données du script (plutôt les images et l'affichage du site). Après la mise à jour, recharge tous les onglets du site ouverts. Si le navigateur bloque IndexedDB, le script reste sur l'ancien stockage, et la même ligne le dit.
 
 Depuis la 1.32, les ventes de chaque carte sont rangées à part dans cette base : un enregistrement n'écrit que les cartes qui ont changé (quelques Ko), au lieu de toutes les données (plus de 10 Mo quand le pool du groupe est reçu). Les données sont donc de nouveau écrites tout de suite, sans l'attente de 5 secondes des 1.31. Le passage au nouveau rangement se fait tout seul au premier chargement (moins d'une seconde) ; recharge ensuite les onglets du site ouverts. Une écriture commencée au moment précis où tu recharges ou fermes la page peut encore se perdre : le navigateur ne la finit pas.
 
