@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WikiMasters – Stats de collection
 // @namespace    wm-stats
-// @version      1.34.1
+// @version      1.34.2
 // @description  Valeur de ta collection WikiMasters, cartes à vendre, bilan de tes ventes, liste de souhaits, stats de boosters, comparaison entre amis. Lecture seule : ne joue pas, n'ouvre rien, n'échange rien.
 // @match        https://www.wiki-masters.com/*
 // @match        https://wiki-masters.com/*
@@ -51,7 +51,7 @@
   // Tampermonkey met le script à jour tout seul (une fois par jour par défaut) grâce à @updateURL.
   // Pour ne pas attendre : le panneau compare la version installée à celle publiée sur GitHub, et propose un lien.
   const SCRIPT_URL = 'https://raw.githubusercontent.com/Couvbat/wikimasters-stats/main/wikimasters-stats.user.js';
-  const VERSION = (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version) || '1.34.1';
+  const VERSION = (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version) || '1.34.2';
   const newerThan = (a, b) => {
     const x = String(a).split('.').map(Number), y = String(b).split('.').map(Number);
     for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0);
@@ -276,7 +276,7 @@
           // Au plafond, un booster plus ancien que le plus ancien gardé ici a été écarté exprès : il ne revient pas.
           const extra = parsePulls(current).filter(x => !(live && full && num(x.t) < oldest));
           all = unionPulls(list, extra);
-          if (live && all.length > list.length) { db.pulls = unionPulls(db.pulls, extra); trimPulls(); refresh(); }
+          if (live && all.length > list.length) { db.pulls = unionPulls(db.pulls, extra); trimPulls(); refreshRemote(); }
         }
         const text = JSON.stringify(all);
         pullWritten.set(k, pullSig(all));
@@ -398,14 +398,14 @@
       cards++;
     }
     if (base) reloadBase();
-    if (cards) { resetPrices(); refresh(); }
+    if (cards) { resetPrices(); refreshRemote(); }
   }
   const reloadState = { at: 0, timer: 0 };
   function reloadBase() {
     const wait = reloadState.at + 1000 - Date.now();
     if (wait > 0) { if (!reloadState.timer) reloadState.timer = setTimeout(() => { reloadState.timer = 0; reloadBase(); }, wait); return; }
     reloadState.at = Date.now();
-    if (syncParts(false)) { resetPrices(); refresh(); }
+    if (syncParts(false)) { resetPrices(); refreshRemote(); }
   }
   // Fusion à trois de wmstats.v1 ou de la partie personnelle (1.32.2, revue en 1.33.1). Un champ que cet onglet n'a pas changé
   // depuis sa référence (partBase) prend la version de la base ; un champ changé ici garde la nôtre (changé des deux côtés : le
@@ -439,7 +439,7 @@
       const took = live && mergeFields(k, ours, allow, apply, current);
       const out = JSON.stringify(ours);
       partSeen.set(k, out); partBase.set(k, out); store.texts.set(k, out);
-      if (took) { resetPrices(); refresh(); }
+      if (took) { resetPrices(); refreshRemote(); }
       return out === current ? null : out;
     });
   }
@@ -568,7 +568,7 @@
   // Un autre onglet du site a enregistré des données : on les reprend pour ne pas les écraser.
   // Sauf pendant un traitement, ou quand cet onglet a lui-même des écritures en attente : elles seraient perdues.
   window.addEventListener('storage', ev => {
-    if (store.mode === 'local' && ev.key === KEY && !job.running) { db = loadDb(); refresh(); }
+    if (store.mode === 'local' && ev.key === KEY && !job.running) { db = loadDb(); refreshRemote(); }
   });
   // Occupé, l'onglet ne recharge pas ; mais les parties personnelles des autres comptes, qu'il ne modifie pas, sont mises à jour
   // dans le cache : un changement de compte lira la version récente, et ne l'écrasera pas par une ancienne.
@@ -586,7 +586,7 @@
         store.texts = texts;
         db = loadDb();
         resetPrices();
-        refresh();
+        refreshRemote();
         return;
       }
       const mine = acctKey(db.userId);
@@ -668,7 +668,7 @@
     if (store.mode !== 'idb') return saveDb();
     saveCards();
     savePulls();
-    if (syncParts(true)) { resetPrices(); refresh(); }
+    if (syncParts(true)) { resetPrices(); refreshRemote(); }
     return true;
   }
   window.addEventListener('pagehide', () => saveNow(true));
@@ -4131,7 +4131,23 @@
   }
 
   let rowsCache = [];
-  function refresh() {
+  // Un dessin demandé parce qu'un autre onglet a écrit (ses données viennent d'être reprises ici) : regroupé, au plus un toutes les
+  // 1,5 s, rien tant que la fenêtre est cachée (fait en revenant au premier plan), et sans enregistrer la photo du jour (snapshot).
+  // Sans cela, deux fenêtres ouvertes sur le panneau se renvoyaient la photo du jour sans fin, chacune la recalculant à sa façon
+  // et l'enregistrant, et redessinaient tout l'onglet à chaque fois (vu le 5 décembre : 140 % de processeur et près de 5 Go).
+  const remoteDraw = { timer: 0, pending: false };
+  function refreshRemote() {
+    if (remoteDraw.timer) return;
+    remoteDraw.timer = setTimeout(() => {
+      remoteDraw.timer = 0;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') { remoteDraw.pending = true; return; }
+      refresh(true);
+    }, 1500);
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'hidden' && remoteDraw.pending) { remoteDraw.pending = false; refresh(true); }
+  });
+  function refresh(remote) {
     originIdx = null;
     if (!ui.el.host) return;
     // Les prix gardés savent s'ils sont à refaire (priceOf) ; seule la rareté des cartes (collection, souhaits) est relue.
@@ -4140,7 +4156,7 @@
     overlaySoon();
     if (!ui.open) return;
     rowsCache = buildRows();
-    snapshot(rowsCache);
+    if (!remote) snapshot(rowsCache); // la photo du jour : seulement d'un dessin demandé ici
     ui.el.sub.textContent = (db.collectionAt
       ? 'Collection vue le ' + new Date(db.collectionAt).toLocaleString('fr-FR')
       : 'Collection pas encore chargée') + saveWarning();
@@ -6003,8 +6019,13 @@
     return { text, border, bg, lines, flag, sales: p.n ? p.sales.slice(0, SPARK_MAX) : null, med: p.n ? Math.max(p.med, DISCARD) : 0,
       card: { id: cardId, au: au || null, rarity: cueRar } };
   }
+  // Un onglet caché ne relit pas la page (1.34.2) : le site y change sans cesse (horloge, comptes à rebours), et chaque changement
+  // relançait la relecture de toutes les cartes dans chaque onglet ouvert, même en arrière-plan. Relue en revenant au premier plan.
+  let scanLater = false;
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState !== 'hidden' && scanLater) { scanLater = false; overlaySoon(); } });
   function scanCards() {
     scanTimer = 0;
+    if (document.visibilityState === 'hidden') { scanLater = true; return; }
     const on = db.overlay !== false && showPrices();
     const keep = new Set();
     flagged.clear();
