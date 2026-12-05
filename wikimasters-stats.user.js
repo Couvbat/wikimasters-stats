@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WikiMasters – Stats de collection
 // @namespace    wm-stats
-// @version      1.34.2
+// @version      1.34.3
 // @description  Valeur de ta collection WikiMasters, cartes à vendre, bilan de tes ventes, liste de souhaits, stats de boosters, comparaison entre amis. Lecture seule : ne joue pas, n'ouvre rien, n'échange rien.
 // @match        https://www.wiki-masters.com/*
 // @match        https://wiki-masters.com/*
@@ -51,7 +51,7 @@
   // Tampermonkey met le script à jour tout seul (une fois par jour par défaut) grâce à @updateURL.
   // Pour ne pas attendre : le panneau compare la version installée à celle publiée sur GitHub, et propose un lien.
   const SCRIPT_URL = 'https://raw.githubusercontent.com/Couvbat/wikimasters-stats/main/wikimasters-stats.user.js';
-  const VERSION = (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version) || '1.34.2';
+  const VERSION = (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version) || '1.34.3';
   const newerThan = (a, b) => {
     const x = String(a).split('.').map(Number), y = String(b).split('.').map(Number);
     for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0);
@@ -4182,6 +4182,19 @@
   function fold(title, ...kids) {
     return h('details', { class: 'fold' }, h('summary', null, title), h('div', { class: 'fold-b' }, kids));
   }
+  // Les grandes tables s'affichent par paquets de PAGE_ROWS lignes (1.34.3) : une très grande collection dessinée en entier faisait
+  // des centaines de milliers d'éléments dans la page (230 000 pour 10 000 cartes), deux fois de suite après un rechargement, et la
+  // mémoire de l'onglet s'envolait. ui.shown[clé] : le nombre de lignes affichées ; le tri, la recherche et les totaux portent
+  // toujours sur toutes les lignes.
+  const PAGE_ROWS = 300;
+  const shownRows = key => Math.max(PAGE_ROWS, num((ui.shown || {})[key]) || PAGE_ROWS);
+  function moreRows(key, total, n, ncols, rerender) {
+    if (total <= n) return null;
+    return h('tfoot', null, h('tr', null, h('td', { colspan: ncols, class: 'l' },
+      h('button', { class: 'b', onclick: () => { ui.shown = ui.shown || {}; ui.shown[key] = n + PAGE_ROWS; rerender(); } },
+        'Afficher ' + fmt(Math.min(PAGE_ROWS, total - n)) + ' de plus'),
+      ' ', h('span', { class: 'sub' }, fmt(n) + ' sur ' + fmt(total) + ' affichées'))));
+  }
   function sortTable(key, cols, items, rerender, opts) {
     cols = cols.filter(Boolean);
     opts = opts || {};
@@ -4205,7 +4218,8 @@
         rerender();
       }
     }, c.t + (st && st.i === i ? (st.dir > 0 ? ' ▲' : ' ▼') : ''), c.tip ? help(c.tip) : null)));
-    const shown = opts.limit ? list.slice(0, opts.limit) : list;
+    const pageN = !opts.limit && opts.page ? shownRows(key) : 0;
+    const shown = opts.limit ? list.slice(0, opts.limit) : pageN ? list.slice(0, pageN) : list;
     // opts.onRow rend la ligne cliquable (sauf sur ses liens) ; opts.after peut glisser une ligne de détail juste dessous.
     return h('table', null, h('thead', null, head), h('tbody', null, shown.map(it => {
       const canClick = opts.onRow && (!opts.canClick || opts.canClick(it));
@@ -4214,7 +4228,7 @@
         onclick: ev => { if (canClick && !ev.target.closest('a,button,input,select')) opts.onRow(it); }
       }, cols.map(c => h('td', { class: c.left ? 'l' : '' }, c.cell(it))));
       return [row, opts.after ? opts.after(it, cols.length) : null];
-    })));
+    })), pageN ? moreRows(key, list.length, pageN, cols.length, rerender) : null);
   }
 
   // ----- onglet Mes ventes -----
@@ -4942,8 +4956,9 @@
         renderTable();
       }
     }, c.t + (ui.sortKey === c.k ? (ui.sortDir > 0 ? ' ▲' : ' ▼') : ''), c.tip ? help(c.tip) : null)));
-    const body = rows.map(r => h('tr', null, cols.map(c => h('td', null, c.cell(r)))));
-    e.table.replaceChildren(h('table', null, h('thead', null, head), h('tbody', null, body)));
+    const n = shownRows('col');
+    const body = rows.slice(0, n).map(r => h('tr', null, cols.map(c => h('td', null, c.cell(r)))));
+    e.table.replaceChildren(h('table', null, h('thead', null, head), h('tbody', null, body), moreRows('col', rows.length, n, cols.length, renderTable)));
   }
 
   // ----- onglet Accueil : l'essentiel de chaque onglet, en une page -----
@@ -5598,7 +5613,7 @@
       { t: 'Dernière vente', get: r => r.price.lastT, cell: r => fmtDate(r.price.lastT) },
       { t: 'Fourchette', get: r => r.price.max, cell: r => fmt(r.price.min) + ' à ' + fmt(r.price.max) },
       { t: 'Ventes', get: r => r.price.n, cell: r => r.price.n }
-    ], list, renderSell, { rowClass: r => (rankOf.get(r) <= top ? 'top' : '') }));
+    ], list, renderSell, { page: PAGE_ROWS, rowClass: r => (rankOf.get(r) <= top ? 'top' : '') }));
   }
 
   // ----- onglet Boosters -----
