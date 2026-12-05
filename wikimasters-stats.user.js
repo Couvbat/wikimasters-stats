@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WikiMasters – Stats de collection
 // @namespace    wm-stats
-// @version      1.34.4
+// @version      1.34.5
 // @description  Valeur de ta collection WikiMasters, cartes à vendre, bilan de tes ventes, liste de souhaits, stats de boosters, comparaison entre amis. Lecture seule : ne joue pas, n'ouvre rien, n'échange rien.
 // @match        https://www.wiki-masters.com/*
 // @match        https://wiki-masters.com/*
@@ -25,6 +25,8 @@
   // Pages de collection lues au plus : 200 000 exemplaires. Jusqu'à la 1.34.3, 400 pages, soit 20 000 : une collection plus grande
   // était coupée, et la fin disparaissait au rechargement. La limite ne sert plus qu'à arrêter un site qui ne finirait jamais.
   const COLL_PAGES = 4000;
+  // Cartes différentes gardées pour un ami (pool, fichier, sauvegarde) : la limite du pool 1.5.0. 20 000 jusqu'à la 1.34.4.
+  const FRIEND_CARDS = 100000;
   const PRICE_DELAY = 1000; // ms entre deux appels "ventes"
   const DISCARD = 1;        // wikibidous gagnés en défaussant une carte
   const PULLS_IDB = 20000, PULLS_LOCAL = 1500; // boosters gardés : en IndexedDB (rangés par mois, 1.34), en mode secours (localStorage)
@@ -54,7 +56,7 @@
   // Tampermonkey met le script à jour tout seul (une fois par jour par défaut) grâce à @updateURL.
   // Pour ne pas attendre : le panneau compare la version installée à celle publiée sur GitHub, et propose un lien.
   const SCRIPT_URL = 'https://raw.githubusercontent.com/Couvbat/wikimasters-stats/main/wikimasters-stats.user.js';
-  const VERSION = (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version) || '1.34.4';
+  const VERSION = (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version) || '1.34.5';
   const newerThan = (a, b) => {
     const x = String(a).split('.').map(Number), y = String(b).split('.').map(Number);
     for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0);
@@ -1715,7 +1717,7 @@
       const cur = db.friends[name];
       if (cur && num(cur.at) > num(p.at)) continue;
       const cards = {}, wish = {};
-      for (const c of (Array.isArray(p.cards) ? p.cards : []).slice(0, 20000)) {
+      for (const c of (Array.isArray(p.cards) ? p.cards : []).slice(0, FRIEND_CARDS)) {
         if (!Array.isArray(c) || !okKey(c[0]) || typeof c[1] !== 'string') continue;
         const n = Math.max(1, Math.min(9999, Math.floor(Number(c[3]) || 1)));
         cards[c[0]] = [c[1].slice(0, 200), rarOf(c[2]), (cards[c[0]] ? cards[c[0]][2] : 0) + n];
@@ -3231,7 +3233,7 @@
     let pseudo = j.pseudo.trim().slice(0, 40) || 'ami';
     if (BAD_KEYS.has(pseudo)) pseudo = 'ami';
     const cards = {};
-    for (const c of j.cards.slice(0, 20000)) {
+    for (const c of j.cards.slice(0, FRIEND_CARDS)) {
       if (!Array.isArray(c) || typeof c[0] !== 'string' || typeof c[1] !== 'string') continue;
       const id = c[0].slice(0, 64);
       if (BAD_KEYS.has(id)) continue;
@@ -3312,7 +3314,7 @@
       if (!okKey(name) || !isObj(f) || (cur && cur.at >= num(f.at))) continue;
       if (!cur && Object.keys(db.friends).length >= 10) continue;
       const cards = {};
-      if (isObj(f.cards)) for (const id of Object.keys(f.cards).slice(0, 20000)) {
+      if (isObj(f.cards)) for (const id of Object.keys(f.cards).slice(0, FRIEND_CARDS)) {
         const c = f.cards[id];
         if (okKey(id) && Array.isArray(c)) cards[id] = [str(c[0], 200), rarOf(c[1]), Math.max(1, Math.min(999, Math.floor(num(c[2])) || 1))];
       }
