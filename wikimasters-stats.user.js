@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WikiMasters – Stats de collection
 // @namespace    wm-stats
-// @version      1.34.0
+// @version      1.34.1
 // @description  Valeur de ta collection WikiMasters, cartes à vendre, bilan de tes ventes, liste de souhaits, stats de boosters, comparaison entre amis. Lecture seule : ne joue pas, n'ouvre rien, n'échange rien.
 // @match        https://www.wiki-masters.com/*
 // @match        https://wiki-masters.com/*
@@ -36,7 +36,7 @@
     return {
       cards: {}, prices: {}, pro: {}, userId: '', collectionAt: 0, autoPull: true,
       pulls: [], mySales: {}, market: { at: 0, max: 0, selling: null, asks: {} },
-      auctions: {}, history: {}, wish: {}, wishAt: 0, wishFullAt: 0, alerts: {}, wishSeen: {}, wishHideOwned: false, wishHideDear: false,
+      auctions: {}, history: {}, wish: {}, wishAt: 0, wishFullAt: 0, alerts: {}, wishSeen: {}, wishHideOwned: false, wishHideDear: false, colGone: {},
       obs: {}, obsSales: {}, obsRar: {}, finQ: {}, trades: {}, tradesAt: 0, hist: {},
       friends: {}, me: '', sell: { min: 10, favs: false, doubt: true, v: 2 }, ov: {}, bids: [], selling: [], sellingAt: 0, tagCat: [],
       pool: { url: '', key: '', on: false, share: false, published: {}, pushAt: 0, pullAt: 0, sent: 0, recv: 0, err: '', retryAt: 0, wait: 0,
@@ -51,7 +51,7 @@
   // Tampermonkey met le script à jour tout seul (une fois par jour par défaut) grâce à @updateURL.
   // Pour ne pas attendre : le panneau compare la version installée à celle publiée sur GitHub, et propose un lien.
   const SCRIPT_URL = 'https://raw.githubusercontent.com/Couvbat/wikimasters-stats/main/wikimasters-stats.user.js';
-  const VERSION = (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version) || '1.34.0';
+  const VERSION = (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version) || '1.34.1';
   const newerThan = (a, b) => {
     const x = String(a).split('.').map(Number), y = String(b).split('.').map(Number);
     for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0);
@@ -98,7 +98,7 @@
   // wmstats.v1.u.<compte> ; les prix du marché et les réglages d'affichage sont communs à tous, sous wmstats.v1.
   // Tant que le compte n'est pas reconnu, sa partie personnelle est sous wmstats.v1.u._.
   const PERSONAL = ['cards', 'collectionAt', 'collectionFullAt', 'pulls', 'mySales', 'auctions', 'history', 'wish', 'wishAt', 'wishFullAt',
-    'alerts', 'wishSeen', 'trades', 'tradesAt', 'bids', 'bidsAt', 'selling', 'sellingAt', 'tagCat', 'friends', 'me', 'sell', 'wishHideOwned', 'wishHideDear'];
+    'alerts', 'wishSeen', 'trades', 'tradesAt', 'bids', 'bidsAt', 'selling', 'sellingAt', 'tagCat', 'friends', 'me', 'sell', 'wishHideOwned', 'wishHideDear', 'colGone'];
   const PERSONAL_SET = new Set(PERSONAL);
   const acctKey = uid => KEY + '.u.' + (uid || '_');
   function personalDefaults() {
@@ -125,7 +125,7 @@
     base.pool = Object.assign(defaults().pool, isObj(base.pool) ? base.pool : {});
     base.pool.feed = Object.assign(defaults().pool.feed, isObj(base.pool.feed) ? base.pool.feed : {});
     if (!Array.isArray(base.poolQ)) base.poolQ = [];
-    for (const k of ['cards', 'prices', 'pro', 'auctions', 'history', 'wish', 'friends', 'mySales', 'alerts', 'wishSeen', 'obs', 'obsSales', 'obsRar', 'finQ', 'trades', 'ov', 'hist']) {
+    for (const k of ['cards', 'prices', 'pro', 'auctions', 'history', 'wish', 'friends', 'mySales', 'alerts', 'wishSeen', 'obs', 'obsSales', 'obsRar', 'finQ', 'trades', 'ov', 'hist', 'colGone']) {
       if (!isObj(base[k])) base[k] = {};
     }
     // Nettoyage des doublons laissés par les versions précédentes : une carte rangée sous son propre
@@ -748,6 +748,54 @@
     resetPrices();
   }
 
+  // ---------- exemplaires partis au marché (1.34.1) ----------
+  // Mettre une carte en vente la retire de la collection du site ; revenue invendue, elle revient comme un nouvel exemplaire (nouvel
+  // identifiant) ; vendue, elle ne revient pas. Les pages de la collection lues en passant ajoutent des exemplaires sans en retirer :
+  // l'ancien exemplaire restait, en double avec le nouveau dans Collection, ou déjà vendu dans À vendre (signalé le 5 décembre).
+  // Chaque annonce à toi (en cours, vendue ou invendue) retire donc, une seule fois, un exemplaire de la carte vu sur le site pour la
+  // dernière fois avant la mise en vente, obtenu avant, et pas en favori (le site ne laisse pas vendre un favori).
+  // db.colGone : annonce → [exemplaire retiré ('' : aucun), carte, shiny, rareté, date de mise en vente].
+  const seenAt = c => num(c.seen) || num(db.collectionFullAt);
+  // L'exemplaire à retirer pour une annonce g = [_, carte, shiny, rareté, mise en vente] : de même rareté d'abord, puis le moins
+  // récemment vu, puis le plus ancien. except : des exemplaires à ne pas prendre (ceux qu'on vient de voir).
+  function listedCandidate(g, except) {
+    const [, card, shiny, rarity, at] = g;
+    let best = null, key = null;
+    for (const [id, c] of Object.entries(db.cards)) {
+      if (!c || c.cardId !== card || !!c.shiny !== !!shiny || c.starred || (except && except.has(id)) || seenAt(c) >= at) continue;
+      const got = Date.parse(c.obtained);
+      if (Number.isFinite(got) && got >= at) continue;
+      const k = [c.rarity === rarity ? 0 : 1, seenAt(c), Number.isFinite(got) ? got : 0];
+      if (!key || k[0] < key[0] || (k[0] === key[0] && (k[1] < key[1] || (k[1] === key[1] && k[2] < key[2])))) { best = id; key = k; }
+    }
+    return best;
+  }
+  function consumeListed(list) {
+    let n = 0;
+    for (const a of list) {
+      if (!a || !okKey(a.id) || !okKey(a.card_id) || Object.prototype.hasOwnProperty.call(db.colGone, a.id)) continue;
+      const at = Date.parse(a.created_at);
+      if (!Number.isFinite(at)) continue;
+      const g = ['', a.card_id, a.is_shiny ? 1 : 0, rarOf(a.snapshot_rarity || (a.card && a.card.rarity)), at];
+      g[0] = listedCandidate(g) || '';
+      db.colGone[a.id] = g;
+      if (g[0]) { delete db.cards[g[0]]; n++; }
+    }
+    const ids = Object.keys(db.colGone);
+    if (ids.length > MAX_AUCTIONS) ids.sort((x, y) => db.colGone[x][4] - db.colGone[y][4]).slice(0, ids.length - MAX_AUCTIONS).forEach(id => delete db.colGone[id]);
+    if (n) resetPrices();
+    return n;
+  }
+  // Un exemplaire retiré pour une annonce réapparaît sur le site : c'était une autre copie de la carte qui était partie. On retire
+  // l'autre à la place (pas une de celles qu'on vient de voir).
+  function relistSwap(incoming) {
+    for (const g of Object.values(db.colGone)) {
+      if (!Array.isArray(g) || !g[0] || !incoming.has(g[0])) continue;
+      const other = listedCandidate(g, incoming);
+      g[0] = other || '';
+      if (other) delete db.cards[other];
+    }
+  }
   function ingestCollection(items, replace) {
     if (!Array.isArray(items)) return;
     // La collection dit à qui elle appartient : on change de compte avant de la ranger (et avant de vider l'ancienne).
@@ -770,9 +818,11 @@
         count: it.count || 1, shiny: !!it.is_shiny, starred: !!it.starred,
         tags: (it.tags || []).map(t => (typeof t === 'string' ? t : (t && t.name) || '')).filter(Boolean),
         _tagObjs: (it.tags || []).filter(t => t && typeof t === 'object'),
-        obtained: it.obtained_at || ''
+        obtained: it.obtained_at || '',
+        seen: Date.now() // vu sur le site (consumeListed : un exemplaire vu après sa mise en vente est bien chez toi)
       };
     }
+    if (!replace) relistSwap(new Set(items.map(it => it && it.id).filter(okKey)));
     // Les étiquettes vues sur tes cartes complètent le catalogue (identifiant, nom, couleur).
     for (const k in db.cards) {
       const c = db.cards[k];
@@ -944,6 +994,8 @@
         }
       }
     }
+    // Tes annonces (en cours, terminées) : leurs exemplaires ne sont plus dans ta collection (consumeListed).
+    consumeListed([...(Array.isArray(j.selling) ? j.selling : []), ...(Array.isArray(j.history) ? j.history : [])]);
     // Mes enchères : la liste complète, pour le bilan (onglet Souhaits et Accueil).
     if (Array.isArray(j.bidding)) {
       db.bids = j.bidding.filter(a => a && okKey(a.card_id) && okKey(a.id)).slice(0, 200).map(a => {
