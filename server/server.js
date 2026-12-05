@@ -9,8 +9,10 @@ const { openDb, applyPush, pullCards, feedRows, knownAuctions, poolStats, putPro
 const { parsePush, parseIds, parseProfile, parseFeedQuery, httpError, okId } = require('./validate');
 const { syncOnce, syncStatus } = require('./sync');
 
-const VERSION = '1.4.0';
-const MAX_BODY = 2 * 1024 * 1024;
+const VERSION = '1.5.0';
+// Taille d'une requête : 2 Mo, sauf le profil (une collection de 100 000 cartes différentes, 16 Mo au plus, depuis la 1.5.0 ;
+// 20 000 cartes et 2 Mo avant, ce qui refusait les plus grandes collections).
+const MAX_BODY = 2 * 1024 * 1024, MAX_PROFILE_BODY = 16 * 1024 * 1024;
 const MAX_PULL = 500, MAX_KNOWN = 1000;
 
 // Comparaison de la clé en temps constant : la durée ne trahit pas les bons caractères.
@@ -28,18 +30,18 @@ function clientIp(req) {
   return fwd || req.socket.remoteAddress || '?';
 }
 
-function readJson(req) {
+function readJson(req, max = MAX_BODY) {
   return new Promise((resolve, reject) => {
     let size = 0, tooBig = false;
     const chunks = [];
     req.on('data', c => {
       if (tooBig) return; // on laisse finir l'envoi sans le garder, pour répondre proprement
       size += c.length;
-      if (size > MAX_BODY) { tooBig = true; chunks.length = 0; return; }
+      if (size > max) { tooBig = true; chunks.length = 0; return; }
       chunks.push(c);
     });
     req.on('end', () => {
-      if (tooBig) return reject(httpError(413, 'corps trop gros (2 Mo au plus)'));
+      if (tooBig) return reject(httpError(413, 'corps trop gros (' + Math.round(max / 1024 / 1024) + ' Mo au plus)'));
       try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}')); } catch (e) { reject(httpError(400, 'JSON invalide')); }
     });
     req.on('error', reject);
@@ -90,7 +92,7 @@ function createHandler({ db, groupKey, allowedOrigins, now = Date.now, perMinute
       if (route === 'GET /v1/profiles') return send(200, listProfiles(db));
       // Fil des nouveautés : tout ce qui a changé après le numéro `since`, page par page.
       if (route === 'GET /v1/feed') { const q = parseFeedQuery(url.searchParams); return send(200, feedRows(db, q.since, q.limit)); }
-      const body = await readJson(req);
+      const body = await readJson(req, route === 'POST /v1/profile' ? MAX_PROFILE_BODY : MAX_BODY);
       // Profils (amis par le pool) : collection et souhaits des membres qui ont choisi de les partager.
       if (route === 'POST /v1/profile') { putProfile(db, parseProfile(body), now()); return send(200, { ok: true }); }
       if (route === 'POST /v1/profile/remove') {

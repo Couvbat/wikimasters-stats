@@ -177,7 +177,7 @@ test('purge retire aussi le profil du membre, et stats compte les profils', () =
 test('parseProfile refuse ce qui ne va pas', () => {
   const status = body => { try { parseProfile(body); return 200; } catch (e) { return e.status; } };
   assert.equal(status(prof('U2', 'Paul')), 200);
-  assert.equal(status(prof('U2', 'Paul', Array.from({ length: 20001 }, (_, i) => ['C' + i, 'T', 'C', 1]))), 413);
+  assert.equal(status(prof('U2', 'Paul', Array.from({ length: 100001 }, (_, i) => ['C' + i, 'T', 'C', 1]))), 413);
   assert.equal(status(prof('U2', 'Paul', [['C1', 'T', 'zz', 1]])), 400);
   assert.equal(status(prof('U2', 'Paul', [['C1', 'T', 'L', 0]])), 400);
   assert.equal(status(prof('U2', '')), 400);
