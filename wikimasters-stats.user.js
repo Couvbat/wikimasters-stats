@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WikiMasters – Stats de collection
 // @namespace    wm-stats
-// @version      1.34.3
+// @version      1.34.4
 // @description  Valeur de ta collection WikiMasters, cartes à vendre, bilan de tes ventes, liste de souhaits, stats de boosters, comparaison entre amis. Lecture seule : ne joue pas, n'ouvre rien, n'échange rien.
 // @match        https://www.wiki-masters.com/*
 // @match        https://wiki-masters.com/*
@@ -22,6 +22,9 @@
   const RARITIES = ['L', 'UR', 'SR', 'R', 'PC', 'C'];
   const DAY = 864e5;
   const PAGE_SIZE = 50;
+  // Pages de collection lues au plus : 200 000 exemplaires. Jusqu'à la 1.34.3, 400 pages, soit 20 000 : une collection plus grande
+  // était coupée, et la fin disparaissait au rechargement. La limite ne sert plus qu'à arrêter un site qui ne finirait jamais.
+  const COLL_PAGES = 4000;
   const PRICE_DELAY = 1000; // ms entre deux appels "ventes"
   const DISCARD = 1;        // wikibidous gagnés en défaussant une carte
   const PULLS_IDB = 20000, PULLS_LOCAL = 1500; // boosters gardés : en IndexedDB (rangés par mois, 1.34), en mode secours (localStorage)
@@ -51,7 +54,7 @@
   // Tampermonkey met le script à jour tout seul (une fois par jour par défaut) grâce à @updateURL.
   // Pour ne pas attendre : le panneau compare la version installée à celle publiée sur GitHub, et propose un lien.
   const SCRIPT_URL = 'https://raw.githubusercontent.com/Couvbat/wikimasters-stats/main/wikimasters-stats.user.js';
-  const VERSION = (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version) || '1.34.3';
+  const VERSION = (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version) || '1.34.4';
   const newerThan = (a, b) => {
     const x = String(a).split('.').map(Number), y = String(b).split('.').map(Number);
     for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0);
@@ -2476,10 +2479,11 @@
   function endJob(msg, where) { job.running = false; saveNow(true); setStatus(msg, where); syncButtons(); refresh(); }
 
   // Lit toute la collection, page après page. hit(f) fait la requête f (et l'attente qui suit) ; onPage(n) suit la progression.
-  // Renvoie null si stop() devient vrai avant la fin : une collection lue à moitié ne doit rien remplacer.
+  // Renvoie null si stop() devient vrai avant la fin : une collection lue à moitié ne doit rien remplacer. Pour la même raison, une
+  // erreur si la dernière page n'arrive pas avant COLL_PAGES pages.
   async function readCollection(stop, hit, onPage) {
     const all = [];
-    for (let page = 0; page < 400; page++) {
+    for (let page = 0; page < COLL_PAGES; page++) {
       if (stop()) return null;
       const j = await hit(() => getJSON('/api/my-collection?sort=rarity&page=' + page + '&stats=0'));
       const items = (j && j.collection) || [];
@@ -2487,7 +2491,7 @@
       if (onPage) onPage(all.length);
       if (items.length < PAGE_SIZE) return all;
     }
-    return all;
+    throw new Error('plus de ' + fmt(COLL_PAGES * PAGE_SIZE) + ' cartes sans arriver à la fin, collection inchangée');
   }
   async function loadCollection() {
     if (job.running) return;
@@ -3317,7 +3321,7 @@
     if (num(b.wishAt) > db.wishAt) { db.wish = cleanPairs(b.wish, 5000); db.wishAt = num(b.wishAt); }
     if (num(b.collectionAt) > db.collectionAt && isObj(b.cards)) {
       const cards = {};
-      for (const id of Object.keys(b.cards).slice(0, 20000)) {
+      for (const id of Object.keys(b.cards).slice(0, COLL_PAGES * PAGE_SIZE)) {
         const c = b.cards[id];
         if (!okKey(id) || !isObj(c) || !okKey(c.cardId)) continue;
         cards[id] = {
